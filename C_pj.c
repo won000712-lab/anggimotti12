@@ -14,18 +14,22 @@
 
 #define DODGE_PER_SPEED 0.5
 #define MAX_DODGE_RATE 40.0
+#define PLAYER_DODGE_PER_SPEED 0.75
+#define PLAYER_MAX_DODGE_RATE 45.0
 
 #define DEFAULT_ACCURACY 100.0
 #define CRITICAL_CHANCE 10.0
 
 #define DEFENSE_SCALE 100.0
+#define PLAYER_BASE_DAMAGE_REDUCTION 10.0
+#define DUNGEON_MIN_DEFENSE 6
 #define MAX_DAMAGE_REDUCTION 75.0
 
 // 방어 행동 시 최종 피해 배율
 #define GUARD_DAMAGE_MULTIPLIER 0.5
 
-// 전체 공격은 대상마다 기본 공격 피해의 45%를 적용한다.
-#define GROUP_ATTACK_DAMAGE_MULTIPLIER 0.45
+// 전체 공격은 대상마다 기본 공격 피해의 50%를 적용한다.
+#define GROUP_ATTACK_DAMAGE_MULTIPLIER 0.50
 
 // ==================== 구조체 ====================
 
@@ -130,10 +134,15 @@ void print_slow(const char *format, ...)
 
     str = buf;
 
+    int skip_animation = 0;
     while (*str != '\0') {
         putchar((unsigned char)*str);
         fflush(stdout);
-        Sleep(30);
+        // Shift skips the typing effect for this line without entering text.
+        if (!skip_animation && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) {
+            skip_animation = 1;
+        }
+        if (!skip_animation) Sleep(30);
         str++;
     }
 
@@ -297,7 +306,7 @@ void updateCombatStats(Character *p)
 {
     p->final_damage = p->strength * DAMAGE_PER_STRENGTH;
     p->accuracy = DEFAULT_ACCURACY;
-    p->dodge_rate = p->speed * DODGE_PER_SPEED;
+    p->dodge_rate = p->speed * PLAYER_DODGE_PER_SPEED;
 
     if (p->final_damage < 0) {
         p->final_damage = 0;
@@ -306,7 +315,7 @@ void updateCombatStats(Character *p)
     p->dodge_rate = clampDouble(
         p->dodge_rate,
         0.0,
-        MAX_DODGE_RATE
+        PLAYER_MAX_DODGE_RATE
     );
 
     p->accuracy = clampDouble(
@@ -400,6 +409,8 @@ void printCharacterInfo(Character *p, const char *name)
         p->luck
     );
 
+    printf("기본 방어율: %.1f%%\n", PLAYER_BASE_DAMAGE_REDUCTION);
+
     printf(
         "최종 공격 데미지: %d\n",
         p->final_damage
@@ -408,7 +419,7 @@ void printCharacterInfo(Character *p, const char *name)
     printf(
         "회피율: %.1f%% (최대 %.1f%%) | 적중률: %.1f%%\n",
         p->dodge_rate,
-        MAX_DODGE_RATE,
+        PLAYER_MAX_DODGE_RATE,
         p->accuracy
     );
 
@@ -651,28 +662,16 @@ static void playerAttackHit(
     );
 }
 
-// 행운이 20 오를 때마다 발동 주사위의 최소 눈금이 1 오른다 (최대 5).
+// 행운은 연격 발동 확률에만 적용한다. 발동 후 총 공격은 무작위 2~6회.
 static int rollLuckyCombo(int luck)
 {
-    int minimum;
-    int face;
-
     if (!rollChance(luck * 0.8)) {
         return 1;
     }
 
-    minimum = 1 + luck / 20;
-    if (minimum > 5) {
-        minimum = 5;
-    }
-
-    // 낮은 눈금은 다시 굴려 확정한다.
-    do {
-        face = rand() % 6 + 1;
-    } while (face < minimum);
-
+    int face = rand() % 5 + 2;
     print_slow("[행운의 연격] 발동!");
-    print_slow("주사위 눈금: [%d] | 총 공격 횟수: %d회", face, face);
+    print_slow("총 공격 횟수: %d회", face);
     return face;
 }
 
@@ -724,7 +723,7 @@ static int enemyAttackScaled(
 
     damage = calculateScaledDamage(
         enemy->final_damage,
-        0.0,
+        PLAYER_BASE_DAMAGE_REDUCTION,
         multiplier * (is_guarding ? GUARD_DAMAGE_MULTIPLIER : 1.0)
     );
 
@@ -809,7 +808,7 @@ int startBattle(
         );
 
         printf("\n1. 공격\n");
-        printf("2. 전체 공격 (피해 45%%, 연격 없음)\n");
+        printf("2. 전체 공격 (피해 50%%, 연격 없음)\n");
         printf("3. 방어 (이번 턴에 받는 피해 절반)\n");
         printf("4. 정보 확인 (턴 소모 없음)\n");
         printf("선택: ");
@@ -890,7 +889,7 @@ int startBattle(
 enum EnemyTrait {
     TRAIT_CHARGE = 1, TRAIT_COBRA = 2, TRAIT_COUNTER = 4,
     TRAIT_HOST = 8, TRAIT_BUFFER = 16, TRAIT_REGEN = 32,
-    TRAIT_DELETE = 64, TRAIT_WHERE = 128, TRAIT_JOIN = 256
+    TRAIT_DELETE = 64, TRAIT_WHERE = 128, TRAIT_JOIN = 256, TRAIT_COBRA_BASIC_ATTACK = 512
 };
 
 enum { GROUP_NORMAL = 1, GROUP_GUARD = 2, GROUP_ALL = 4 };
@@ -1036,7 +1035,7 @@ static int startGroupBattleWithTraits(Character *player, Enemy enemies[], int co
                 break;
             }
         }
-        printf("1. 공격\n2. 전체 공격 (모든 적에게 피해 45%%, 연격 없음)\n"
+        printf("1. 공격\n2. 전체 공격 (모든 적에게 피해 50%%, 연격 없음)\n"
                "3. 방어 (이번 턴의 각 공격 피해 절반)\n"
                "4. 정보 확인 (턴 소모 없음)\n선택: ");
         fflush(stdout);
@@ -1143,7 +1142,11 @@ static int startGroupBattleWithTraits(Character *player, Enemy enemies[], int co
             if (enemies[i].hp <= 0) continue;
             unsigned int flags = groupTrait(enemies, i, use_traits);
             if (skip[i]) { skip[i] = 0; continue; }
-            if (flags & TRAIT_COBRA) { cobra_count++; continue; }
+            if (flags & TRAIT_COBRA) {
+                cobra_count++;
+                // Charge-capable cobras also take their normal action.
+                if (!(flags & (TRAIT_CHARGE | TRAIT_COBRA_BASIC_ATTACK))) continue;
+            }
             if (flags & TRAIT_CHARGE) {
                 if (charging[i]) {
                     charging[i] = 0;
@@ -1230,7 +1233,7 @@ int startGroupBattle(Character *player, Enemy enemies[], int count,
 }
 
 // 주사위 석상: 떠나기 전까지 기도를 반복한다. 가격은 호출하는 스토리에서 지정한다.
-void visitDiceStatue(Character *p, int stat_price, int heal_price)
+void visitDiceStatue(Character *p, int stat_price, int heal_price, const char *name)
 {
     char input[64];
     int result;
@@ -1246,7 +1249,8 @@ void visitDiceStatue(Character *p, int stat_price, int heal_price)
         printf("1. 성장 기도 (%d 골드, 무작위 스탯 1~6포인트)\n", stat_price);
         printf("2. 회복 기도 (%d 골드, 체력 완전 회복)\n", heal_price);
         printf("3. 떠나기\n");
-        printf("선택 (1~3): ");
+        printf("4. 내 정보 확인 (무료)\n");
+        printf("선택 (1~4): ");
         fflush(stdout);
         result = readLine(input, sizeof(input));
 
@@ -1285,7 +1289,11 @@ void visitDiceStatue(Character *p, int stat_price, int heal_price)
         }
 
         if (strcmp(input, "3") == 0) return;
-        print_slow("1~3 중에서 입력해주세요.");
+        if (strcmp(input, "4") == 0) {
+            printCharacterInfo(p, name);
+            continue;
+        }
+        print_slow("1~4 중에서 입력해주세요.");
     }
 }
 
@@ -1302,7 +1310,7 @@ static Enemy makeDungeonEnemy(const char *name, int hp, int strength,
     enemy.hp = enemy.max_hp = hp;
     enemy.strength = strength;
     enemy.speed = speed;
-    enemy.defense = defense;
+    enemy.defense = defense < DUNGEON_MIN_DEFENSE ? DUNGEON_MIN_DEFENSE : defense;
     enemy.accuracy = accuracy;
     enemy.exp_reward = exp_reward;
     enemy.gold_reward = gold_reward;
@@ -1347,9 +1355,13 @@ Enemy makeMonster(MonsterKind kind)
     case MONSTER_JOIN_TWIN:
         return makeDungeonEnemy("조인 쌍둥이", 85, 3, 6, 0, 73.0, 6, 3, TRAIT_JOIN);
     case MONSTER_PYTHON_BOSS:
-        return makeDungeonEnemy("거대 뱀 파이썬", 115, 6, 6, 10, 82.0, 25, 12, TRAIT_CHARGE | TRAIT_COUNTER);
-    case MONSTER_ELITE_COBRA:
-        return makeDungeonEnemy("엘리트 코브라", 40, 5, 8, 5, 82.0, 5, 3, TRAIT_COBRA);
+        return makeDungeonEnemy("거대 뱀 파이썬", 90, 6, 6, 10, 82.0, 25, 12, TRAIT_CHARGE | TRAIT_COUNTER | TRAIT_COBRA);
+    case MONSTER_ELITE_COBRA: {
+        Enemy elite = makeDungeonEnemy("엘리트 코브라", 34, 5, 8, 5, 82.0, 5, 3, TRAIT_COBRA | TRAIT_COBRA_BASIC_ATTACK);
+        elite.bonus_attack = -1;
+        updateEnemyStats(&elite);
+        return elite;
+    }
     case MONSTER_C_BOSS:
         return makeDungeonEnemy("포인터 기사 C", 145, 6, 4, 12, 80.0, 30, 15, TRAIT_HOST | TRAIT_REGEN);
     case MONSTER_C_GUARD:
@@ -1437,7 +1449,7 @@ int startSQLBossBattle(Character *player, const char *name)
 
 /* D6 이동. 목표에 도달하면 잡몹 대신 보스와 전투한다. */
 #define DUNGEON_MAX_MOBS 4
-#define DUNGEON_STAT_PRAYER_PRICE 50
+#define DUNGEON_STAT_PRAYER_PRICE 40
 #define DUNGEON_HEAL_PRAYER_PRICE 10
 
 /* 마릿수를 먼저 뽑고, 협동 조건을 충족할 때까지 조합만 다시 뽑는다.
@@ -1489,10 +1501,13 @@ static int runDiceDungeon(Character *player, const char *name,
             statue_visited = 1;
             print_slow("[던전 중간 지점] 주사위 석상을 발견했습니다!");
             visitDiceStatue(player, DUNGEON_STAT_PRAYER_PRICE,
-                            DUNGEON_HEAL_PRAYER_PRICE);
+                            DUNGEON_HEAL_PRAYER_PRICE, name);
         }
     }
     print_slow("[보스방 도착] %s", area);
+    print_slow("[보스방 입구] 전투에 들어가기 전에 주사위 석상에 기도할 수 있습니다.");
+    visitDiceStatue(player, DUNGEON_STAT_PRAYER_PRICE,
+                    DUNGEON_HEAL_PRAYER_PRICE, name);
     int boss_result = boss(player, name);
     if (boss_result == 1) {
         print_slow("IA : 잘했어! 다음으로 가기 전에 치료해 줄게.");
@@ -1648,6 +1663,7 @@ int main(void)
 
     updateEnemyStats(&scarecrow);
 
+    puts("[조작 안내] 대사가 나오는 중 Shift를 누르면 현재 줄이 즉시 표시됩니다.");
     srand((unsigned int)time(NULL));
 
     print_slow(
