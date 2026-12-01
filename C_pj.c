@@ -25,8 +25,9 @@
 #define DUNGEON_MIN_DEFENSE 6
 #define MAX_DAMAGE_REDUCTION 75.0
 
-// 방어 행동 시 최종 피해 배율
-#define GUARD_DAMAGE_MULTIPLIER 0.5
+// 연격 후속 타격 피해 배율
+#define COMBO_FOLLOWUP_MULTIPLIER 0.5
+#define GUARD_HEAL 10
 
 // 전체 공격은 대상마다 기본 공격 피해의 50%를 적용한다.
 #define GROUP_ATTACK_DAMAGE_MULTIPLIER 0.50
@@ -290,14 +291,28 @@ static int calculateScaledDamage(
     return result;
 }
 
+static int applyGuardReduction(int damage, int is_guarding)
+{
+    if (!is_guarding) return damage;
+    return damage / 2 + damage % 2;
+}
+
+static void healOnGuard(Character *player)
+{
+    int missing = player->max_hp - player->hp;
+    int healed = missing < GUARD_HEAL ? missing : GUARD_HEAL;
+    if (healed <= 0) return;
+    player->hp += healed;
+    print_slow("[방어 회복] HP %d 회복 (%d/%d)", healed, player->hp, player->max_hp);
+}
+
 int calculateDamage(
     int incoming_damage,
     double damage_reduction,
     int is_guarding
 )
 {
-    return calculateScaledDamage(incoming_damage, damage_reduction,
-        is_guarding ? GUARD_DAMAGE_MULTIPLIER : 1.0);
+    return applyGuardReduction(calculateScaledDamage(incoming_damage, damage_reduction, 1.0), is_guarding);
 }
 
 // ==================== 캐릭터 전투 수치 ====================
@@ -686,7 +701,7 @@ void playerAttack(
 
     for (hit = 0; hit < attacks && enemy->hp > 0; hit++) {
         playerAttackHit(player, enemy, player_name,
-            hit > 0 ? GUARD_DAMAGE_MULTIPLIER : 1.0, hit == 0);
+            hit > 0 ? COMBO_FOLLOWUP_MULTIPLIER : 1.0, hit == 0);
     }
 }
 
@@ -724,8 +739,9 @@ static int enemyAttackScaled(
     damage = calculateScaledDamage(
         enemy->final_damage,
         PLAYER_BASE_DAMAGE_REDUCTION,
-        multiplier * (is_guarding ? GUARD_DAMAGE_MULTIPLIER : 1.0)
+        multiplier
     );
+    damage = applyGuardReduction(damage, is_guarding);
 
     if (damage >= player->hp) {
         player->hp = 0;
@@ -809,7 +825,7 @@ int startBattle(
 
         printf("\n1. 공격\n");
         printf("2. 전체 공격 (피해 50%%, 연격 없음)\n");
-        printf("3. 방어 (이번 턴에 받는 피해 절반)\n");
+        printf("3. 방어 (HP 10 회복, 이번 턴 공격당 피해 절반)\n");
         printf("4. 정보 확인 (턴 소모 없음)\n");
         printf("선택: ");
         fflush(stdout);
@@ -834,6 +850,7 @@ int startBattle(
         } else if (strcmp(input, "3") == 0) {
             is_guarding = 1;
             print_slow("%s은(는) 방어 자세를 취했습니다.", player_name);
+            healOnGuard(player);
         } else if (strcmp(input, "4") == 0) {
             printCharacterInfo(player, player_name);
             printEnemyInfo(enemy);
@@ -1036,7 +1053,7 @@ static int startGroupBattleWithTraits(Character *player, Enemy enemies[], int co
             }
         }
         printf("1. 공격\n2. 전체 공격 (모든 적에게 피해 50%%, 연격 없음)\n"
-               "3. 방어 (이번 턴의 각 공격 피해 절반)\n"
+               "3. 방어 (HP 10 회복, 이번 턴 공격당 피해 절반)\n"
                "4. 정보 확인 (턴 소모 없음)\n선택: ");
         fflush(stdout);
         int result = readLine(input, sizeof(input));
@@ -1084,6 +1101,7 @@ static int startGroupBattleWithTraits(Character *player, Enemy enemies[], int co
             action = GROUP_GUARD;
             is_guarding = 1;
             print_slow("%s은(는) 방어 자세를 취했습니다.", player_name);
+            healOnGuard(player);
         } else if (strcmp(input, "4") == 0) {
             printCharacterInfo(player, player_name);
             for (int i = 0; i < count; i++) {
